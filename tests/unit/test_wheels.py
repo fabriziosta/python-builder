@@ -1109,7 +1109,12 @@ def _run_wheels_with_runner(tmp_path, sdists_dir, runner):
 def test_wheels_run_passes_rendered_constraints_file_to_fromager(
     tmp_path, sdist_input, package_config, make_wheel
 ):
-    package_config["version_configs"] = {"1.0": {"build_constraints": ["setuptools<82"]}}
+    package_config["version_configs"] = {
+        "1.0": {
+            "changelog": ["Initial Lightwell validated build"],
+            "build_constraints": ["setuptools<82"],
+        }
+    }
     write_json(sdist_input / "build-configs/packages/demo.json", package_config)
     write_json(sdist_input / "backend-env.json", {})
     (sdist_input / ".commit").write_text("abcdef1")
@@ -1124,7 +1129,10 @@ def test_wheels_run_passes_rendered_constraints_file_to_fromager(
         assert Path(args[idx + 1]).read_text(encoding="utf-8") == "setuptools<82\n"
 
 
-def test_wheels_run_omits_constraints_file_when_config_has_none(tmp_path, wheel_input, make_wheel):
+def test_wheels_run_omits_constraints_file_when_config_has_none(
+    tmp_path, wheel_input, make_wheel, caplog
+):
+    caplog.set_level("INFO")
     runner = wheel_builder(make_wheel)
     _run_wheels_with_runner(tmp_path, wheel_input, runner)
 
@@ -1132,6 +1140,85 @@ def test_wheels_run_omits_constraints_file_when_config_has_none(tmp_path, wheel_
     assert len(fromager_calls) == 2
     for args in fromager_calls:
         assert "--constraints-file" not in args
+    assert "No shared changelog catalog found; using primary settings only" in caplog.messages
+    assert "Fromager settings ready" in caplog.messages
+
+
+@pytest.mark.parametrize("checkout", [False, True])
+def test_wheels_share_dependency_histories_with_every_fromager_command(
+    tmp_path, wheel_input, checkout_input, make_wheel, checkout, caplog
+):
+    """Every build phase receives the catalog while the primary keeps one entry."""
+    import yaml
+
+    caplog.set_level("INFO")
+    restored = checkout_input if checkout else wheel_input
+    catalog = {
+        "certifi": {"2026.11.20": ["Initial Lightwell validated build"]},
+        "demo": {"1.0": ["Initial Lightwell validated build"]},
+    }
+    path = restored / "build-configs/changelogs.json"
+    write_json(path, catalog)
+    before = path.read_bytes()
+    if checkout:
+
+        def build(args, kwargs):
+            if "step" in args and args[args.index("step") + 1] == "build-wheel":
+                make_wheel(kwargs["cwd"] / "wheels-repo/downloads")
+
+        runner = FakeRunner(build)
+    else:
+        runner = wheel_builder(make_wheel)
+    _run_wheels_with_runner(tmp_path, restored, runner)
+    commands = [args for args, _ in runner.calls if args[0] == "fromager"]
+    assert len(commands) == (3 if checkout else 2)
+    for args in commands:
+        directory = Path(args[args.index("--settings-dir") + 1])
+        assert yaml.safe_load((directory / "certifi.yaml").read_text()) == {
+            "changelog": catalog["certifi"]
+        }
+        primary = yaml.safe_load((directory / "demo.yaml").read_text())
+        assert primary["changelog"] == catalog["demo"]
+        assert primary["purl"]["version"] == "1.0+rhlw.1"
+    assert path.read_bytes() == before
+    assert "Preparing Fromager settings for demo==1.0" in caplog.messages
+    assert "Loaded shared histories: 2 packages, 2 versions" in caplog.messages
+    assert "Using the primary package's configured changelog" in caplog.messages
+    assert "Fromager settings ready" in caplog.messages
+    assert "Persisted primary build" not in caplog.text
+    assert "Initial Lightwell validated build" not in caplog.text
+
+
+def test_empty_catalog_logs_zero_histories_instead_of_legacy_handoff(
+    tmp_path, wheel_input, make_wheel, caplog
+):
+    """An empty configured catalog is different from an older handoff without one."""
+    caplog.set_level("INFO")
+    write_json(wheel_input / "build-configs/changelogs.json", {})
+    _run_wheels_with_runner(tmp_path, wheel_input, wheel_builder(make_wheel))
+    assert "Loaded shared histories: 0 packages, 0 versions" in caplog.messages
+    assert "No shared changelog catalog found; using primary settings only" not in caplog.messages
+
+
+def test_conflicting_primary_and_shared_histories_fail_before_build(
+    tmp_path, wheel_input, make_wheel
+):
+    """Disagreement in the handoff cannot silently assign another build number."""
+    path = wheel_input / "build-configs/packages/demo.json"
+    config = json.loads(path.read_text())
+    config["version_configs"] = {
+        ">=0": {
+            "changelog": ["Initial Lightwell validated build"],
+            "fromager_settings": {"changelog": {"1.0": ["primary"]}},
+        }
+    }
+    write_json(path, config)
+    write_json(wheel_input / "build-configs/changelogs.json", {"demo": {"1.0": ["different"]}})
+    runner = wheel_builder(make_wheel)
+    with pytest.raises(TaskError, match="Conflicting changelog"):
+        _run_wheels_with_runner(tmp_path, wheel_input, runner)
+    assert not runner.calls
+    assert not (tmp_path / "manifest-output.json").exists()
 
 
 def attached_sbom(registry: FakeRegistry) -> bytes:

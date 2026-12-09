@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from lightwell_python import git_checkout
 from lightwell_python.archives import create_sdist
+from lightwell_python.changelogs import collect_changelogs
 from lightwell_python.config import BuildConfig
 from lightwell_python.runtime import (
     BuildType,
@@ -129,6 +130,14 @@ def run(
         snapshot = staging / "build-configs/packages"
         snapshot.mkdir(parents=True)
         shutil.copyfile(config_path, snapshot / config_path.name)
+        LOG.info("Collecting configured wheel build histories")
+        catalog = collect_changelogs(config_repo / "packages")
+        write_json(snapshot.parent / "changelogs.json", catalog)
+        LOG.info(
+            "Collected build histories: %d packages, %d versions",
+            len(catalog),
+            sum(len(history) for history in catalog.values()),
+        )
         (snapshot.parent / ".commit").write_text(commit + "\n")
         write_json(staging / "backend-env.json", config.environment(package, version.full))
         write_json(

@@ -128,6 +128,62 @@ def test_source_git_checkout_path(tmp_path, git_repo, config_repo, caplog):
     assert not (work / "source" / ".git").exists()
 
 
+def test_source_snapshots_dependency_changelogs_from_pinned_revision(
+    tmp_path, git_repo, config_repo, package_config, caplog
+):
+    """The handoff keeps dependency history from the requested config commit."""
+    caplog.set_level("INFO")
+    dependency = dict(
+        package_config,
+        package="certifi",
+        canonical_name="certifi",
+        lightwell_builds_repo="pypi.org-certifi",
+        versions=["2026.11.20"],
+        version_configs={">=0": {"changelog": ["Initial Lightwell validated build"]}},
+    )
+    path = config_repo / "packages/certifi.json"
+    write_json(path, dependency)
+    subprocess.run(["git", "-C", str(config_repo), "add", "."], check=True)
+    subprocess.run(
+        ["git", "-C", str(config_repo), "commit", "-s", "-qm", "test: add dependency history"],
+        check=True,
+    )
+    pinned = subprocess.run(
+        ["git", "-C", str(config_repo), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    dependency["version_configs"][">=0"]["changelog"].append("Later rebuild")
+    write_json(path, dependency)
+    subprocess.run(
+        ["git", "-C", str(config_repo), "commit", "-s", "-aqm", "test: advance dependency history"],
+        check=True,
+    )
+    work = tmp_path / "task"
+    work.mkdir()
+    source.run(
+        workdir=work,
+        results=tmp_path / "results",
+        package=Package("demo", "1.0"),
+        build_type=BuildType.VALIDATED,
+        source_dir=git_repo[0],
+        sdists_output=tmp_path / "handoff",
+        config_url=str(config_repo),
+        config_revision=pinned,
+        runner=Runner(),
+    )
+    assert read_json(tmp_path / "handoff/build-configs/changelogs.json") == {
+        "certifi": {"2026.11.20": ["Initial Lightwell validated build"]},
+        "demo": {"1.0": ["Initial Lightwell validated build"]},
+    }
+    assert (tmp_path / "handoff/build-configs/.commit").read_text().strip() == pinned
+    assert not (tmp_path / "handoff/build-configs/packages/certifi.json").exists()
+    assert "Collecting configured wheel build histories" in caplog.messages
+    assert "Collected build histories: 2 packages, 2 versions" in caplog.messages
+    assert "Initial Lightwell validated build" not in caplog.text
+
+
 def test_config_clone_credentials_not_in_arguments(tmp_path):
     secret = tmp_path / "secret"
     secret.mkdir()
@@ -472,11 +528,12 @@ def test_canonical_source_version_override_wins(tmp_path, package_config):
     package_config["canonical_source"] = {"type": "pypi-sdist"}
     package_config["version_configs"] = {
         "1.0": {
+            "changelog": ["Initial Lightwell validated build"],
             "canonical_source": {
                 "type": "git",
                 "upstream_url": "https://example.test/demo",
                 "ref": "v1.0",
-            }
+            },
         }
     }
     path = tmp_path / "demo.json"
@@ -492,7 +549,9 @@ def test_canonical_source_version_match_without_override_falls_back_to_package_d
     from lightwell_python.config import BuildConfig
 
     package_config["canonical_source"] = {"type": "pypi-sdist"}
-    package_config["version_configs"] = {"1.0": {"fromager_settings": {}}}
+    package_config["version_configs"] = {
+        "1.0": {"changelog": ["Initial Lightwell validated build"], "fromager_settings": {}}
+    }
     path = tmp_path / "demo.json"
     write_json(path, package_config)
     config = BuildConfig.load(path, Package("demo", "1.0"))
@@ -534,12 +593,13 @@ def test_render_settings_respects_existing_download_source_override(tmp_path, pa
 
     package_config["version_configs"] = {
         "1.0": {
+            "changelog": ["Initial Lightwell validated build"],
             "fromager_settings": {
                 "download_source": {
                     "url": "https://example.test/demo-1.0.tar.gz",
                     "destination_filename": "demo-custom.tar.gz",
                 }
-            }
+            },
         }
     }
     path = tmp_path / "demo.json"
@@ -560,7 +620,10 @@ def test_render_settings_rejects_non_mapping_download_source(tmp_path, package_c
     from lightwell_python.config import BuildConfig
 
     package_config["version_configs"] = {
-        "1.0": {"fromager_settings": {"download_source": "not-a-mapping"}}
+        "1.0": {
+            "changelog": ["Initial Lightwell validated build"],
+            "fromager_settings": {"download_source": "not-a-mapping"},
+        }
     }
     path = tmp_path / "demo.json"
     write_json(path, package_config)
@@ -582,7 +645,12 @@ def test_build_config_defaults_constraints_to_empty(tmp_path, package_config):
 def test_build_config_parses_constraints_from_version_rule(tmp_path, package_config):
     from lightwell_python.config import BuildConfig
 
-    package_config["version_configs"] = {"1.0": {"build_constraints": ["setuptools<82"]}}
+    package_config["version_configs"] = {
+        "1.0": {
+            "changelog": ["Initial Lightwell validated build"],
+            "build_constraints": ["setuptools<82"],
+        }
+    }
     path = tmp_path / "demo.json"
     write_json(path, package_config)
     config = BuildConfig.load(path, Package("demo", "1.0"))
@@ -604,7 +672,12 @@ def test_render_constraints_returns_none_when_no_constraints(tmp_path, package_c
 def test_render_constraints_writes_pip_style_file_when_present(tmp_path, package_config):
     from lightwell_python.config import BuildConfig
 
-    package_config["version_configs"] = {"1.0": {"build_constraints": ["setuptools<82", "wheel<1"]}}
+    package_config["version_configs"] = {
+        "1.0": {
+            "changelog": ["Initial Lightwell validated build"],
+            "build_constraints": ["setuptools<82", "wheel<1"],
+        }
+    }
     path = tmp_path / "demo.json"
     write_json(path, package_config)
     config = BuildConfig.load(path, Package("demo", "1.0"))
