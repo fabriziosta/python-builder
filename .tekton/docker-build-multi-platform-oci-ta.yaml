@@ -3,7 +3,7 @@ kind: Pipeline
 metadata:
   name: docker-build-multi-platform-oci-ta
   annotations:
-    # Used by: python-builder (pull-request and push PipelineRuns)
+    # Used by: python-builder and python-builder-cli (pull-request and push PipelineRuns)
     tekton.dev/displayName: docker-build-multi-platform-oci-ta
 spec:
   description: |

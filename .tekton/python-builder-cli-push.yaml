@@ -19,7 +19,7 @@ metadata:
       "NOTICE".pathChanged() ||
       "tests/check_runtime.py".pathChanged() ||
       "tests/netguard/***".pathChanged() ||
-      ".tekton/docker-build-oci-ta.yaml".pathChanged() ||
+      ".tekton/docker-build-multi-platform-oci-ta.yaml".pathChanged() ||
       ".tekton/python-builder-cli-push.yaml".pathChanged()
       )
   labels:
@@ -39,7 +39,7 @@ spec:
   - name: dockerfile
     value: Containerfile.cli
   pipelineRef:
-    name: docker-build-oci-ta
+    name: docker-build-multi-platform-oci-ta
   taskRunTemplate:
     serviceAccountName: build-pipeline-python-builder-cli
   workspaces:
