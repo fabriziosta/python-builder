@@ -40,22 +40,8 @@ spec:
     value: Containerfile.cli
   pipelineRef:
     name: docker-build-multi-platform-oci-ta
-  taskRunSpecs:
-  - pipelineTaskName: build-images
-    timeout: 3h
-    stepSpecs:
-    - name: build
-      computeResources:
-        requests:
-          cpu: '8'
-          memory: 12Gi
-        limits:
-          cpu: '8'
-          memory: 12Gi
   taskRunTemplate:
     serviceAccountName: build-pipeline-python-builder-cli
-  timeouts:
-    pipeline: 3h30m0s
   workspaces:
   - name: git-auth
     secret:
