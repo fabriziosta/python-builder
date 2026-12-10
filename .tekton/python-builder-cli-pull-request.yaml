@@ -20,7 +20,7 @@ metadata:
       "NOTICE".pathChanged() ||
       "tests/check_runtime.py".pathChanged() ||
       "tests/netguard/***".pathChanged() ||
-      ".tekton/docker-build-oci-ta.yaml".pathChanged() ||
+      ".tekton/docker-build-multi-platform-oci-ta.yaml".pathChanged() ||
       ".tekton/python-builder-cli-pull-request.yaml".pathChanged()
       )
   labels:
@@ -42,9 +42,23 @@ spec:
   - name: dockerfile
     value: Containerfile.cli
   pipelineRef:
-    name: docker-build-oci-ta
+    name: docker-build-multi-platform-oci-ta
+  taskRunSpecs:
+  - pipelineTaskName: build-images
+    timeout: 3h
+    stepSpecs:
+    - name: build
+      computeResources:
+        requests:
+          cpu: '8'
+          memory: 12Gi
+        limits:
+          cpu: '8'
+          memory: 12Gi
   taskRunTemplate:
     serviceAccountName: build-pipeline-python-builder-cli
+  timeouts:
+    pipeline: 3h30m0s
   workspaces:
   - name: git-auth
     secret:
