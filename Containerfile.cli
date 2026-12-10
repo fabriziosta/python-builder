@@ -1,7 +1,4 @@
-# TODO(cli-multi-arch): bump to the multi-arch python-builder image
-# (linux/x86_64 + linux-m2xlarge/arm64) built by docker-build-multi-platform-oci-ta
-# once that build succeeds; until then the arm64 CLI build fails at FROM.
-ARG BUILDER_IMAGE=quay.io/light-factory/python-builder:latest@sha256:c976bb757284f0f9b8b46c244fbe7dc6e80180932fe017b3c7f19aac1dbb3a81
+ARG BUILDER_IMAGE=quay.io/light-factory/python-builder:latest@sha256:4b866fb37405ef12dddba105ecfe4562c05c87ce63780bb2ab7ccab4442c4833
 
 FROM quay.io/konflux-ci/oras:latest@sha256:1beeecce012c99794568f74265c065839f9703d28306a8430b667f639343a98b AS oras-bin
 FROM ghcr.io/sigstore/cosign/cosign:v3.1.4@sha256:0f06154836d2de34f887a5c273506d52ca43edaa1d9e53e6510fa78a48f69c2d AS cosign-bin
