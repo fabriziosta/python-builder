@@ -79,6 +79,7 @@ def git_repo(request, tmp_path):
         ("user.email", "test@example.test"),
         ("user.name", "Test"),
         ("commit.gpgsign", "false"),
+        ("tag.gpgsign", "false"),
     ):
         subprocess.run(["git", "-C", str(root), "config", key, value], check=True)
     upstream_version = getattr(request, "param", "1.0")
