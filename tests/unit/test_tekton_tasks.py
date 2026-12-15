@@ -101,11 +101,28 @@ def test_remote_wheels_task_has_mpc_contract():
     build = next(step for step in task["spec"]["steps"] if step["name"] == "build-wheels")
     assert "script" in build
     assert "command" not in build
-    assert '--image="$IMAGE"' in build["script"]
-    assert any(
-        env["name"] == "BUILDER_IMAGE" and env["value"] == "$(params.PYTHON_BUILDER_IMAGE)"
-        for env in task["spec"]["stepTemplate"]["env"]
-    )
+    assert '"--image=$IMAGE"' in build["script"]
+    # Tekton substitutes $(params.*) into step scripts as plain text before bash
+    # parses them, so a param value would be word-split or executed. Params must
+    # reach the remote script only through quoted env references.
+    for step in task["spec"]["steps"]:
+        assert "$(params." not in step.get("script", ""), step["name"]
+    assert '"--package=$PACKAGE"' in build["script"]
+    assert '"--computed-version=$COMPUTED_VERSION"' in build["script"]
+    assert '"--python-builder-image=$BUILDER_IMAGE"' in build["script"]
+    step_env = {env["name"]: env["value"] for env in task["spec"]["stepTemplate"]["env"]}
+    for name, value in {
+        "PACKAGE": "$(params.PACKAGE)",
+        "VERSION": "$(params.VERSION)",
+        "COMPUTED_VERSION": "$(params.COMPUTED_VERSION)",
+        "IMAGE": "$(params.IMAGE)",
+        "BUILDER_IMAGE": "$(params.PYTHON_BUILDER_IMAGE)",
+        "HERMETIC": "$(params.HERMETIC)",
+    }.items():
+        assert step_env[name] == value
+    # The remote podman run forwards every env reference the script consumes.
+    for name in ("PACKAGE", "COMPUTED_VERSION", "BUILDER_IMAGE", "IMAGE", "HERMETIC"):
+        assert f'-e {name}="${{{name}@Q}}"' in build["script"]
 
 
 def test_task_structure_and_variable_references(task):

@@ -100,14 +100,48 @@ func streamFileYamlToTektonObj(path string, obj runtime.Object) runtime.Object {
 	return decodeBytesToTektonObjbytes(bytes, obj)
 }
 
+// paramRefRE matches a $(params.NAME) reference inside a command/args token.
+var paramRefRE = regexp.MustCompile(`\$\(params\.([A-Za-z_][A-Za-z0-9_]*)\)`)
+
+// envForParam maps a task param to the stepTemplate env var that carries its
+// value into the remote build script. Tekton substitutes $(params.*) into step
+// scripts as plain text before bash parses them, so a value containing
+// whitespace, a glob, or shell metacharacters would be word-split or executed —
+// in the task pod and on the remote build VM. Env values are never
+// shell-parsed, so params reach the builder CLI only through quoted env
+// references ("$PACKAGE"), the same contract as upstream buildah-remote.
+func envForParam(param string) string {
+	if param == "PYTHON_BUILDER_IMAGE" {
+		// Reuse the existing BUILDER_IMAGE stepTemplate env (also the podman
+		// image argument) instead of adding a duplicate entry.
+		return "BUILDER_IMAGE"
+	}
+	return param
+}
+
 // commandArgsToScript turns a command/args step into a bash script suitable for
-// the remote heredoc. Rewrites --image=$(params.IMAGE) to --image="$IMAGE" so
-// IMAGE_APPEND_PLATFORM can adjust the tag before the CLI runs.
-func commandArgsToScript(step *tektonapi.Step) string {
+// the remote heredoc, rewriting every $(params.X) reference to a quoted env
+// reference so IMAGE_APPEND_PLATFORM can adjust the tag before the CLI runs and
+// no param value is ever parsed by a shell. It returns the stepTemplate env
+// entries those references require, in first-use order.
+func commandArgsToScript(step *tektonapi.Step) (string, []v1.EnvVar) {
 	parts := append([]string{}, step.Command...)
 	parts = append(parts, step.Args...)
 	if len(parts) == 0 {
 		panic("build-wheels step has neither script nor command/args")
+	}
+	var envList []v1.EnvVar
+	seen := map[string]bool{}
+	rewrite := func(s string) string {
+		return paramRefRE.ReplaceAllStringFunc(s, func(ref string) string {
+			param := paramRefRE.FindStringSubmatch(ref)[1]
+			env := envForParam(param)
+			if !seen[env] {
+				seen[env] = true
+				envList = append(envList, v1.EnvVar{Name: env, Value: "$(params." + param + ")"})
+			}
+			return "$" + env
+		})
 	}
 	var b strings.Builder
 	b.WriteString("#!/bin/bash\nset -o verbose\nset -e\n")
@@ -116,24 +150,20 @@ func commandArgsToScript(step *tektonapi.Step) string {
 	}
 	b.WriteString("exec")
 	for _, part := range parts {
-		if strings.HasPrefix(part, "--image=$(params.IMAGE)") || part == "--image=$(params.IMAGE)" {
-			part = "--image=\"$IMAGE\""
-		}
 		b.WriteByte(' ')
-		b.WriteString(shellQuote(part))
+		b.WriteString(shellQuote(rewrite(part)))
 	}
 	b.WriteByte('\n')
-	return b.String()
+	return b.String(), envList
 }
 
 func shellQuote(s string) string {
-	// Keep Tekton $(params.*) substitutions unquoted so the TaskRun expands them.
-	// Quote only when the token needs shell safety and is not a param reference.
+	// Any $(params.*)/$(results.*) text still present here would be substituted
+	// into a bash script and word-split or executed by the shell. The rewrite in
+	// commandArgsToScript must have replaced every param reference with an env
+	// reference; fail the generation instead of emitting injectable script.
 	if strings.Contains(s, "$(params.") || strings.Contains(s, "$(results.") {
-		return s
-	}
-	if s == "--image=\"$IMAGE\"" {
-		return s
+		panic("unresolved Tekton substitution in build-wheels step token: " + s)
 	}
 	return strconv.Quote(s)
 }
@@ -181,11 +211,20 @@ fi
 
 		// Vanilla Lightwell task uses command/args; synthesize a script first.
 		if step.Script == "" {
-			step.Script = commandArgsToScript(step)
+			var paramEnvs []v1.EnvVar
+			step.Script, paramEnvs = commandArgsToScript(step)
 			step.Command = nil
 			step.Args = nil
 			// WorkingDir is baked into the synthesized script for the remote container.
 			step.WorkingDir = ""
+			// Param values must reach the remote script through stepTemplate env
+			// entries, never as $(params.*) text inside a bash script. Append them
+			// here, before the podman -e forwarding below, so the remote container
+			// receives them; the localhost path inherits them from the step env.
+			if task.Spec.StepTemplate == nil {
+				task.Spec.StepTemplate = &tektonapi.StepTemplate{}
+			}
+			task.Spec.StepTemplate.Env = append(task.Spec.StepTemplate.Env, paramEnvs...)
 		}
 
 		podmanArgs := ""
@@ -288,9 +327,8 @@ SSHCONFIGEOF
 		podmanArgs += "    -v \"${BUILD_DIR@Q}/results/:/tekton/results:Z\" \\\n"
 		ret += "\nfi\n"
 
-		// Seed IMAGE from the task param so IMAGE_APPEND_PLATFORM can rewrite it
-		// before lightwell-build-wheels sees --image="$IMAGE".
-		ret += "\nIMAGE=\"$(params.IMAGE)\"\nexport IMAGE\n"
+		// IMAGE arrives via the stepTemplate env so IMAGE_APPEND_PLATFORM can
+		// rewrite it before lightwell-build-wheels sees --image="$IMAGE".
 		ret += adjustRemoteImage
 
 		script := "scripts/script-" + step.Name + ".sh"
@@ -321,8 +359,6 @@ SSHCONFIGEOF
 				env += "    -e " + e.Name + "=\"${" + e.Name + "@Q}\" \\\n"
 			}
 		}
-		// Forward the possibly platform-adjusted IMAGE into the remote container.
-		env += "    -e IMAGE=\"${IMAGE@Q}\" \\\n"
 		ret += "\nif ! [[ $IS_LOCALHOST ]]; then"
 		ret += "\n  rsync --timeout=300 -ra scripts \"$SSH_HOST:$BUILD_DIR\""
 		containerScript := "scripts/script-" + step.Name + ".sh"
@@ -416,7 +452,10 @@ echo "[$(date --utc -Ins)] End remote"`
 	if task.Spec.StepTemplate == nil {
 		task.Spec.StepTemplate = &tektonapi.StepTemplate{}
 	}
-	task.Spec.StepTemplate.Env = append(task.Spec.StepTemplate.Env, v1.EnvVar{Name: "BUILDER_IMAGE", Value: builderImage})
+	// BUILDER_IMAGE comes from commandArgsToScript's env collection (the remote
+	// script references it for --python-builder-image); PLATFORM and
+	// IMAGE_APPEND_PLATFORM are outer-script-only and deliberately appended
+	// after the podman -e forwarding loop ran.
 	task.Spec.StepTemplate.Env = append(task.Spec.StepTemplate.Env, v1.EnvVar{Name: "PLATFORM", Value: "$(params.PLATFORM)"})
 
 	task.Spec.Params = append(task.Spec.Params, tektonapi.ParamSpec{Name: "IMAGE_APPEND_PLATFORM", Type: tektonapi.ParamTypeString, Description: "Whether to append a sanitized platform architecture on the IMAGE tag", Default: &tektonapi.ParamValue{StringVal: "false", Type: tektonapi.ParamTypeString}})

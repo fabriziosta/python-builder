@@ -120,8 +120,28 @@ spec:
         cpu: "4"
         memory: 4Gi
     env:
+    - name: PACKAGE
+      value: $(params.PACKAGE)
+    - name: VERSION
+      value: $(params.VERSION)
+    - name: BUILD_TYPE
+      value: $(params.BUILD_TYPE)
+    - name: COMPUTED_VERSION
+      value: $(params.COMPUTED_VERSION)
     - name: BUILDER_IMAGE
       value: $(params.PYTHON_BUILDER_IMAGE)
+    - name: IMAGE
+      value: $(params.IMAGE)
+    - name: IMAGE_EXPIRES_AFTER
+      value: $(params.IMAGE_EXPIRES_AFTER)
+    - name: WHEEL_SERVER_URL
+      value: $(params.WHEEL_SERVER_URL)
+    - name: AI_ASSISTED
+      value: $(params.AI_ASSISTED)
+    - name: AI_MODELS
+      value: $(params.AI_MODELS)
+    - name: HERMETIC
+      value: $(params.HERMETIC)
     - name: PLATFORM
       value: $(params.PLATFORM)
     - name: IMAGE_APPEND_PLATFORM
@@ -219,9 +239,6 @@ spec:
         rsync --timeout=300 -razW  "$HOME/.docker/" "$SSH_HOST:$BUILD_DIR/.docker/"
         rsync --timeout=300 -razW  "/tekton/results/" "$SSH_HOST:$BUILD_DIR/results/"
       fi
-
-      IMAGE="$(params.IMAGE)"
-      export IMAGE
       if [ "${IMAGE_APPEND_PLATFORM}" == "true" ] && [ -n "${IMAGE:-}" ]; then
         IMAGE="${IMAGE}-${PLATFORM//[^a-zA-Z0-9]/-}"
         export IMAGE
@@ -232,7 +249,7 @@ spec:
       set -o verbose
       set -e
       cd /var/workdir
-      exec "lightwell-build-wheels" --package=$(params.PACKAGE) --version=$(params.VERSION) "--workdir=/var/workdir" "--results-dir=/tekton/results" "--ca-bundle=/mnt/trusted-ca/ca-bundle.crt" --build-type=$(params.BUILD_TYPE) --computed-version=$(params.COMPUTED_VERSION) --python-builder-image=$(params.PYTHON_BUILDER_IMAGE) "--sdists-dir=/var/workdir/sdists-repo" "--manifest-output=/var/workdir/build-manifest.json" --image="$IMAGE" --image-expires-after=$(params.IMAGE_EXPIRES_AFTER) --wheel-server-url=$(params.WHEEL_SERVER_URL) "--pulp-secret=/mnt/pulp-secret" --ai-assisted=$(params.AI_ASSISTED) --ai-models=$(params.AI_MODELS) --hermetic=$(params.HERMETIC)
+      exec "lightwell-build-wheels" "--package=$PACKAGE" "--version=$VERSION" "--workdir=/var/workdir" "--results-dir=/tekton/results" "--ca-bundle=/mnt/trusted-ca/ca-bundle.crt" "--build-type=$BUILD_TYPE" "--computed-version=$COMPUTED_VERSION" "--python-builder-image=$BUILDER_IMAGE" "--sdists-dir=/var/workdir/sdists-repo" "--manifest-output=/var/workdir/build-manifest.json" "--image=$IMAGE" "--image-expires-after=$IMAGE_EXPIRES_AFTER" "--wheel-server-url=$WHEEL_SERVER_URL" "--pulp-secret=/mnt/pulp-secret" "--ai-assisted=$AI_ASSISTED" "--ai-models=$AI_MODELS" "--hermetic=$HERMETIC"
 
       REMOTESSHEOF
       chmod +x scripts/script-build-wheels.sh
@@ -245,7 +262,17 @@ spec:
         # See https://stackoverflow.com/questions/6592376/prevent-ssh-from-breaking-up-shell-script-parameters
         ssh $SSH_ARGS "$SSH_HOST" podman  run \
           --tmpfs /run/secrets \
+          -e PACKAGE="${PACKAGE@Q}" \
+          -e VERSION="${VERSION@Q}" \
+          -e BUILD_TYPE="${BUILD_TYPE@Q}" \
+          -e COMPUTED_VERSION="${COMPUTED_VERSION@Q}" \
+          -e BUILDER_IMAGE="${BUILDER_IMAGE@Q}" \
           -e IMAGE="${IMAGE@Q}" \
+          -e IMAGE_EXPIRES_AFTER="${IMAGE_EXPIRES_AFTER@Q}" \
+          -e WHEEL_SERVER_URL="${WHEEL_SERVER_URL@Q}" \
+          -e AI_ASSISTED="${AI_ASSISTED@Q}" \
+          -e AI_MODELS="${AI_MODELS@Q}" \
+          -e HERMETIC="${HERMETIC@Q}" \
           -e HOME=/root \
           -v "${BUILD_DIR@Q}/volumes/workdir:/var/workdir:Z" \
           -v "${BUILD_DIR@Q}/volumes/trusted-ca:/mnt/trusted-ca:Z" \

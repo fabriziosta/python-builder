@@ -60,3 +60,18 @@ auth empty and `oras push` fails with Quay 401 on non-localhost platforms.
 
 Pipelines fan out platforms with a Tekton matrix over `build-platforms` (array)
 injecting `PLATFORM` into a single remote task — not one hardcoded task per arch.
+
+## Param handling
+
+Tekton substitutes `$(params.*)` into step scripts as plain text before bash
+parses them, so a value containing whitespace, a glob, or shell metacharacters
+would be word-split or executed — in the task pod and on the remote build VM.
+The generated task therefore never inlines `$(params.*)` into a script: the
+generator rewrites every param reference in the vanilla step's `command`/`args`
+to a quoted env reference (`--package=$(params.PACKAGE)` becomes
+`"--package=$PACKAGE"`), adds the matching `stepTemplate` env entries, and the
+remote `podman run` forwards each one with `-e NAME="${NAME@Q}"`. This is the
+same contract as upstream `buildah-remote`. `PYTHON_BUILDER_IMAGE` reuses the
+existing `BUILDER_IMAGE` env entry. If the vanilla task grows a param reference
+the generator cannot express this way, generation fails loudly instead of
+emitting shell-interpolated text.
