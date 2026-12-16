@@ -49,7 +49,22 @@ function fetch_source {
 	if [ -f "${file}" ]; then
 		echo "${file} exists, skipping fetch"
 	else
-		curl -fsSL --retry 10 -o "${file}" "${url}/${file}"
+		# curl's own --retry only covers a narrow error class (timeouts, 5xx);
+		# connect failures (exit 7) and TLS handshake blips (exit 35) abort
+		# immediately and have killed full CI builds on one-off network flakes.
+		# Retry the whole curl invocation so transient network errors of any
+		# class get another chance. The base image's curl (7.61) predates
+		# --retry-all-errors, so the loop must live in the shell.
+		local attempt=1
+		until curl -fsSL --retry 10 -o "${file}" "${url}/${file}"; do
+			if [ "${attempt}" -ge 5 ]; then
+				echo "fetch of ${file} failed after ${attempt} attempts" >&2
+				return 1
+			fi
+			echo "fetch of ${file} failed (attempt ${attempt}/5), retrying in $((attempt * 10))s" >&2
+			sleep $((attempt * 10))
+			attempt=$((attempt + 1))
+		done
 	fi
 }
 

@@ -74,9 +74,55 @@ def render(value, values):
 
 
 def test_task_catalog_is_complete():
-    paths = list(TASKS_ROOT.glob("*/*/*.yaml"))
+    # Generated MPC remote wrappers live beside hand-edited tasks; exclude them.
+    paths = [
+        path
+        for path in TASKS_ROOT.glob("*/*/*.yaml")
+        if not path.parent.parent.name.endswith("-remote")
+    ]
     assert {path.stem for path in paths} == set(TASK_COMMANDS)
     assert len(paths) == len(TASK_COMMANDS)
+
+
+def test_remote_wheels_task_has_mpc_contract():
+    path = (
+        TASKS_ROOT
+        / "python-fromager-build-wheels-remote"
+        / "0.1"
+        / "python-fromager-build-wheels-remote.yaml"
+    )
+    task = yaml.load(path.read_text(), Loader=UniqueKeyLoader)
+    assert task["metadata"]["name"] == "python-fromager-build-wheels-remote"
+    assert task["metadata"]["labels"]["app.kubernetes.io/version"] == "0.1"
+    param_names = {param["name"] for param in task["spec"]["params"]}
+    assert {"PLATFORM", "IMAGE_APPEND_PLATFORM", "PYTHON_BUILDER_IMAGE"} <= param_names
+    volumes = {volume["name"]: volume for volume in task["spec"]["volumes"]}
+    assert volumes["ssh"]["secret"]["secretName"] == ("multi-platform-ssh-$(context.taskRun.name)")
+    build = next(step for step in task["spec"]["steps"] if step["name"] == "build-wheels")
+    assert "script" in build
+    assert "command" not in build
+    assert '"--image=$IMAGE"' in build["script"]
+    # Tekton substitutes $(params.*) into step scripts as plain text before bash
+    # parses them, so a param value would be word-split or executed. Params must
+    # reach the remote script only through quoted env references.
+    for step in task["spec"]["steps"]:
+        assert "$(params." not in step.get("script", ""), step["name"]
+    assert '"--package=$PACKAGE"' in build["script"]
+    assert '"--computed-version=$COMPUTED_VERSION"' in build["script"]
+    assert '"--python-builder-image=$BUILDER_IMAGE"' in build["script"]
+    step_env = {env["name"]: env["value"] for env in task["spec"]["stepTemplate"]["env"]}
+    for name, value in {
+        "PACKAGE": "$(params.PACKAGE)",
+        "VERSION": "$(params.VERSION)",
+        "COMPUTED_VERSION": "$(params.COMPUTED_VERSION)",
+        "IMAGE": "$(params.IMAGE)",
+        "BUILDER_IMAGE": "$(params.PYTHON_BUILDER_IMAGE)",
+        "HERMETIC": "$(params.HERMETIC)",
+    }.items():
+        assert step_env[name] == value
+    # The remote podman run forwards every env reference the script consumes.
+    for name in ("PACKAGE", "COMPUTED_VERSION", "BUILDER_IMAGE", "IMAGE", "HERMETIC"):
+        assert f'-e {name}="${{{name}@Q}}"' in build["script"]
 
 
 def test_task_structure_and_variable_references(task):
